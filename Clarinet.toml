@@ -1,0 +1,23 @@
+[project]
+name = "biomedical-asset-registry"
+authors = []
+description = ""
+telemetry = true
+requirements = []
+cache_dir = "/home/runner/workspace/biomedical-asset-registry/./.requirements"
+boot_contracts = ["pox", "costs-v2", "bns"]
+[contracts.biomedical-asset-registry]
+path = "contracts/biomedical-asset-registry.clar"
+
+[repl]
+costs_version = 2
+parser_version = 2
+
+[repl.analysis]
+passes = ["check_checker"]
+
+[repl.analysis.check_checker]
+strict = false
+trusted_sender = false
+trusted_caller = false
+callee_filter = false
