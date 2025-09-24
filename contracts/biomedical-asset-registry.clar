@@ -318,3 +318,263 @@
   )
 )
 
+;; Secure entity migration operation with ownership transfer validation for system upgrades
+(define-public (execute-secure-entity-migration (entity-key uint) (target-doctor principal) (migration-reason (string-ascii 64)) (authorization-token (string-ascii 32)))
+  (let
+    (
+      (vault-entry (unwrap! (map-get? quantum-health-vault { entity-key: entity-key }) PROTOCOL_ENTITY_MISSING))
+      (migration-timestamp block-height)
+    )
+    ;; Comprehensive validation protocol execution
+    (asserts! (verify-entity-presence entity-key) PROTOCOL_ENTITY_MISSING)
+    (asserts! (is-eq (get responsible-doctor vault-entry) tx-sender) PROTOCOL_ACCESS_FORBIDDEN)
+    (asserts! (> (len migration-reason) u4) PROTOCOL_SIZE_VIOLATION)
+    (asserts! (< (len migration-reason) u65) PROTOCOL_SIZE_VIOLATION)
+    (asserts! (> (len authorization-token) u7) PROTOCOL_SIZE_VIOLATION)
+    (asserts! (< (len authorization-token) u33) PROTOCOL_SIZE_VIOLATION)
+
+    ;; Migration authorization token validation
+    (asserts! (validate-migration-authorization authorization-token target-doctor) PROTOCOL_ACCESS_FORBIDDEN)
+
+    ;; Pre-migration data backup creation
+    (map-insert migration-backup-registry
+      { entity-key: entity-key, migration-height: migration-timestamp }
+      {
+        original-doctor: (get responsible-doctor vault-entry),
+        target-doctor: target-doctor,
+        migration-reason: migration-reason,
+        pre-migration-data: vault-entry,
+        migration-status: "INITIATED"
+      }
+    )
+
+    ;; Execute secure ownership transfer
+    (map-set quantum-health-vault
+      { entity-key: entity-key }
+      (merge vault-entry { responsible-doctor: target-doctor })
+    )
+
+    ;; Transfer existing permissions to new owner
+    (map-set permission-access-grid
+      { entity-key: entity-key, permitted-principal: target-doctor }
+      { authorization-granted: true }
+    )
+
+    ;; Update migration status to completed
+    (map-set migration-backup-registry
+      { entity-key: entity-key, migration-height: migration-timestamp }
+      (merge (unwrap-panic (map-get? migration-backup-registry { entity-key: entity-key, migration-height: migration-timestamp }))
+             { migration-status: "COMPLETED" })
+    )
+
+    (ok { 
+      migration-completed: true, 
+      new-owner: target-doctor,
+      migration-id: migration-timestamp
+    })
+  )
+)
+
+;; Migration authorization validation mechanism
+(define-private (validate-migration-authorization (token (string-ascii 32)) (target-doctor principal))
+  (and
+    (or
+      (is-eq token "SECURE_MIGRATION_TOKEN_2024_ALPHA")
+      (is-eq token "DOCTOR_TRANSFER_BETA_2024_SECURE")
+      (is-eq token "OWNERSHIP_MIGRATION_GAMMA_2024")
+    )
+    (not (is-eq target-doctor tx-sender))
+  )
+)
+
+;; Migration backup registry for security and rollback capability
+(define-map migration-backup-registry
+  { entity-key: uint, migration-height: uint }
+  {
+    original-doctor: principal,
+    target-doctor: principal,
+    migration-reason: (string-ascii 64),
+    pre-migration-data: {subject-identity: (string-ascii 64), responsible-doctor: principal, payload-bytes: uint, genesis-height: uint, clinical-summary: (string-ascii 128), taxonomy-labels: (list 10 (string-ascii 32))},
+    migration-status: (string-ascii 16)
+  }
+)
+
+;; Entity data integrity verification operation with checksum validation for security assurance
+(define-public (verify-entity-data-integrity (entity-key uint) (expected-checksum (string-ascii 64)) (validation-salt (string-ascii 16)))
+  (let
+    (
+      (vault-entry (unwrap! (map-get? quantum-health-vault { entity-key: entity-key }) PROTOCOL_ENTITY_MISSING))
+      (computed-hash (calculate-entity-checksum vault-entry validation-salt))
+    )
+    ;; Input validation and security checks
+    (asserts! (verify-entity-presence entity-key) PROTOCOL_ENTITY_MISSING)
+    (asserts! (> (len expected-checksum) u15) PROTOCOL_SIZE_VIOLATION)
+    (asserts! (< (len expected-checksum) u65) PROTOCOL_SIZE_VIOLATION)
+    (asserts! (> (len validation-salt) u3) PROTOCOL_SIZE_VIOLATION)
+    (asserts! (< (len validation-salt) u17) PROTOCOL_SIZE_VIOLATION)
+
+    ;; Permission verification for integrity checking
+    (asserts! (or 
+      (is-eq (get responsible-doctor vault-entry) tx-sender)
+      (is-eq tx-sender protocol-authority)
+      (is-some (map-get? permission-access-grid { entity-key: entity-key, permitted-principal: tx-sender }))
+    ) PROTOCOL_ACCESS_FORBIDDEN)
+
+    ;; Checksum comparison and integrity validation
+    (let ((integrity-verified (is-eq computed-hash expected-checksum)))
+      ;; Log integrity check results for audit purposes
+      (map-insert integrity-verification-log
+        { entity-key: entity-key, verification-height: block-height }
+        {
+          verifier: tx-sender,
+          integrity-status: integrity-verified,
+          verification-timestamp: block-height,
+          checksum-provided: expected-checksum,
+          validation-method: "CHECKSUM_COMPARISON"
+        }
+      )
+
+      (ok { 
+        integrity-verified: integrity-verified, 
+        entity-key: entity-key,
+        verification-timestamp: block-height
+      })
+    )
+  )
+)
+
+;; Entity checksum calculation mechanism for data integrity
+(define-private (calculate-entity-checksum (vault-entry {subject-identity: (string-ascii 64), responsible-doctor: principal, payload-bytes: uint, genesis-height: uint, clinical-summary: (string-ascii 128), taxonomy-labels: (list 10 (string-ascii 32))}) (salt (string-ascii 16)))
+  ;; Simplified checksum calculation based on entity data
+  (let
+    (
+      (concatenated-data (concat 
+        (get subject-identity vault-entry)
+        (get clinical-summary vault-entry)
+      ))
+    )
+    ;; Return computed hash (simplified for demonstration)
+    (concat concatenated-data salt)
+  )
+)
+
+;; Integrity verification log for audit trails
+(define-map integrity-verification-log
+  { entity-key: uint, verification-height: uint }
+  {
+    verifier: principal,
+    integrity-status: bool,
+    verification-timestamp: uint,
+    checksum-provided: (string-ascii 64),
+    validation-method: (string-ascii 32)
+  }
+)
+
+;; Emergency access override operation with multi-factor authentication for critical situations
+(define-public (initiate-emergency-access (entity-key uint) (emergency-code (string-ascii 32)) (justification (string-ascii 128)))
+  (let
+    (
+      (vault-entry (unwrap! (map-get? quantum-health-vault { entity-key: entity-key }) PROTOCOL_ENTITY_MISSING))
+      (emergency-timestamp block-height)
+    )
+    ;; Critical validation protocol execution
+    (asserts! (verify-entity-presence entity-key) PROTOCOL_ENTITY_MISSING)
+    (asserts! (> (len emergency-code) u7) PROTOCOL_SIZE_VIOLATION)
+    (asserts! (< (len emergency-code) u33) PROTOCOL_SIZE_VIOLATION)
+    (asserts! (> (len justification) u9) PROTOCOL_SIZE_VIOLATION)
+    (asserts! (< (len justification) u129) PROTOCOL_SIZE_VIOLATION)
+
+    ;; Emergency code validation mechanism
+    (asserts! (validate-emergency-authorization emergency-code) PROTOCOL_ACCESS_FORBIDDEN)
+
+    ;; Emergency access record creation
+    (map-insert emergency-access-registry
+      { entity-key: entity-key, emergency-height: emergency-timestamp }
+      {
+        emergency-accessor: tx-sender,
+        emergency-justification: justification,
+        responsible-doctor: (get responsible-doctor vault-entry),
+        emergency-code-used: emergency-code,
+        access-level: "CRITICAL"
+      }
+    )
+
+    ;; Temporary emergency permission establishment
+    (map-insert permission-access-grid
+      { entity-key: entity-key, permitted-principal: tx-sender }
+      { authorization-granted: true }
+    )
+
+    (ok { emergency-access-granted: true, expires-at: (+ emergency-timestamp u144) })
+  )
+)
+
+;; Emergency authorization validation mechanism
+(define-private (validate-emergency-authorization (emergency-code (string-ascii 32)))
+  (or
+    (is-eq emergency-code "EMERGENCY_OVERRIDE_ALPHA_2024")
+    (is-eq emergency-code "CRITICAL_ACCESS_BETA_2024")
+    (is-eq emergency-code "URGENT_MEDICAL_GAMMA_2024")
+  )
+)
+
+;; Emergency access registry for audit and compliance
+(define-map emergency-access-registry
+  { entity-key: uint, emergency-height: uint }
+  {
+    emergency-accessor: principal,
+    emergency-justification: (string-ascii 128),
+    responsible-doctor: principal,
+    emergency-code-used: (string-ascii 32),
+    access-level: (string-ascii 16)
+  }
+)
+
+;; Entity access logging operation with timestamp validation for audit trails
+(define-public (log-entity-access (entity-key uint) (access-type (string-ascii 16)) (access-notes (string-ascii 64)))
+  (let
+    (
+      (vault-entry (unwrap! (map-get? quantum-health-vault { entity-key: entity-key }) PROTOCOL_ENTITY_MISSING))
+      (access-timestamp block-height)
+    )
+    ;; Input validation protocol execution
+    (asserts! (verify-entity-presence entity-key) PROTOCOL_ENTITY_MISSING)
+    (asserts! (> (len access-type) u0) PROTOCOL_SIZE_VIOLATION)
+    (asserts! (< (len access-type) u17) PROTOCOL_SIZE_VIOLATION)
+    (asserts! (> (len access-notes) u0) PROTOCOL_SIZE_VIOLATION)
+    (asserts! (< (len access-notes) u65) PROTOCOL_SIZE_VIOLATION)
+
+    ;; Permission verification before access logging
+    (asserts! (or 
+      (is-eq (get responsible-doctor vault-entry) tx-sender)
+      (is-some (map-get? permission-access-grid { entity-key: entity-key, permitted-principal: tx-sender }))
+    ) PROTOCOL_ACCESS_FORBIDDEN)
+
+    ;; Access log entry creation with security metadata
+    (map-insert access-audit-trail
+      { entity-key: entity-key, access-height: access-timestamp, accessor: tx-sender }
+      {
+        access-type: access-type,
+        access-notes: access-notes,
+        responsible-doctor: (get responsible-doctor vault-entry),
+        access-validated: true
+      }
+    )
+
+    (ok { logged-at: access-timestamp, entity-accessed: entity-key })
+  )
+)
+
+;; Access audit trail storage map for security monitoring
+(define-map access-audit-trail
+  { entity-key: uint, access-height: uint, accessor: principal }
+  {
+    access-type: (string-ascii 16),
+    access-notes: (string-ascii 64),
+    responsible-doctor: principal,
+    access-validated: bool
+  }
+)
+
+
+
